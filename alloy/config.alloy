@@ -1,0 +1,45 @@
+// ---------------- System logs (files) ----------------
+local.file_match "varlogs" {
+  path_targets = [{
+    __path__ = "/var/log/*.log",
+    job      = "varlogs",
+  }]
+  sync_period = "10s"
+}
+
+loki.source.file "varlogs" {
+  targets    = local.file_match.varlogs.targets
+  forward_to = [loki.process.logs.receiver]
+}
+
+// ---------------- Docker logs via Docker API ----------------
+discovery.docker "local" {
+  host = "unix:///var/run/docker.sock"
+}
+
+loki.source.docker "docker" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.docker.local.targets
+  forward_to = [loki.process.logs.receiver]
+}
+
+// ---------------- Common processing + labels ----------------
+loki.process "logs" {
+  forward_to = [loki.write.gitlab.receiver]
+
+  stage.static_labels {
+    values = {
+      instance = "gitlab-vm",
+      env      = "lab",
+      host     = "gitlab-server",
+    }
+  }
+}
+
+// ---------------- Send to Loki on observability VM ---------
+loki.write "gitlab" {
+  endpoint {
+    url = "http://192.168.1.125:3100/loki/api/v1/push"
+  }
+}
+

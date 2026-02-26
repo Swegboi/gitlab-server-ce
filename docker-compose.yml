@@ -1,0 +1,141 @@
+networks:
+  gitlab_net:
+    driver: bridge
+
+services:
+  gitlab:
+    image: gitlab/gitlab-ce:18.9.1-ce.0
+    container_name: gitlab
+    restart: always
+    hostname: gitlab.swegsecurity.com
+    environment:
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url 'https://gitlab.swegsecurity.com'
+        gitlab_rails['gitlab_shell_ssh_port'] = 2222
+        nginx['listen_port'] = 80
+        nginx['listen_https'] = true
+        gitlab_rails['trusted_proxies'] = ['172.18.0.0/16']
+        gitlab_rails['gitlab_force_https'] = true
+        gitlab_rails['gitlab_https'] = true
+        prometheus['enable'] = true
+        gitlab_rails['prometheus_metrics_enabled'] = true
+        gitlab_rails['monitoring_whitelist'] = ['192.168.1.0/24']
+    networks:
+      - gitlab_net
+    volumes:
+      - /home/kenny/gitlab-ce/config:/etc/gitlab
+      - /home/kenny/gitlab-ce/logs:/var/log/gitlab
+      - /home/kenny/gitlab-ce/data:/var/opt/gitlab
+    shm_size: '256m'
+    ports:
+      - '2222:22' # Git over SSH
+
+  nginx:
+    image: nginx:1.29.5
+    container_name: gitlab-nginx
+    restart: always
+    networks:
+      - gitlab_net
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./nginx/conf.d:/etc/nginx/conf.d
+      - ./nginx/certs:/etc/letsencrypt
+      - ./nginx/html:/var/www/html # For ACME challenges
+
+  certbot:
+    image: certbot/certbot:v5.3.1
+    container_name: gitlab-certbot
+    restart: unless-stopped
+    networks:
+      - gitlab_net
+    volumes:
+      - ./nginx/certs:/etc/letsencrypt
+      - ./nginx/html:/var/www/html
+    entrypoint: "/bin/sh -c 'trap exit TERM; while :; do sleep 12h & wait $${!}; certbot renew --webroot -w /var/www/html; done;'"
+
+  sonarqube:
+    image: sonarqube:community
+    container_name: sonarqube
+    networks:
+      - gitlab_net
+    ports:
+      - "9000:9000"
+    environment:
+      SONAR_JDBC_URL: jdbc:postgresql://sonarqube_db:5432/sonarqube
+      SONAR_JDBC_USERNAME: sonarUser
+      SONAR_JDBC_PASSWORD: sonarPassword
+      SONAR_ES_BOOTSTRAP_CHECKS_DISABLE: "true"
+    volumes:
+      - sonarqube_data:/opt/sonarqube/data
+      - sonarqube_logs:/opt/sonarqube/logs
+      - sonarqube_conf:/opt/sonarqube/conf
+    depends_on:
+      sonarqube_db:
+        condition: service_healthy
+    restart: always
+
+  sonarqube_db:
+    image: postgres:17.5-bookworm
+    container_name: sonarqube_db
+    networks:
+      - gitlab_net
+    environment:
+      POSTGRES_USER: sonarUser
+      POSTGRES_PASSWORD: sonarPassword
+      POSTGRES_DB: sonarqube
+    volumes:
+      - sonarqube_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sonarUser -d sonarqube"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: always
+
+  node_exporter:
+    image: prom/node-exporter:latest
+    container_name: node_exporter
+    restart: unless-stopped
+    ports:
+      - "9100:9100"
+    command:
+      - '--path.rootfs=/host'
+    volumes:
+      - /:/host:ro
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.54.1
+    container_name: cadvisor
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:rw
+      - /sys:/sys:ro
+      - /var/snap/docker/common/var-lib-docker:/var/lib/docker:ro
+
+  alloy:
+    image: grafana/alloy:v1.13.2
+    container_name: gitlab-alloy
+    restart: unless-stopped
+    networks:
+      - gitlab_net
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/log:/var/log:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+        #- /var/snap/docker/common/var-lib-docker:/var/lib/docker:ro
+        #- /home/kenny/gitlab-ce/logs:/home/kenny/gitlab-ce/logs:ro
+    command:
+      - run
+      - /etc/alloy/config.alloy
+
+
+volumes:
+  sonarqube_data:
+  sonarqube_logs:
+  sonarqube_pgdata:
+  sonarqube_conf:
